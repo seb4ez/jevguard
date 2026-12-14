@@ -8,6 +8,19 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 
+def _parse_probability(value: Any) -> Optional[float]:
+    """Parses a finite probability in [0.0, 1.0], rejecting booleans, NaN, and Infinity."""
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (ValueError, TypeError):
+        return None
+    if math.isnan(parsed) or math.isinf(parsed) or parsed < 0.0 or parsed > 1.0:
+        return None
+    return parsed
+
+
 class ResponseCalibrator:
     """Evaluates probability spread on Jev decisions."""
 
@@ -78,23 +91,16 @@ class ResponseCalibrator:
         has_invalid = False
         if isinstance(probs, dict):
             for k, v in probs.items():
-                try:
-                    val = float(v)
-                    if math.isnan(val) or math.isinf(val):
-                        has_invalid = True
-                    else:
-                        parsed_pairs.append((str(k), val))
-                except (ValueError, TypeError):
+                val = _parse_probability(v)
+                if val is None:
                     has_invalid = True
+                else:
+                    parsed_pairs.append((str(k), val))
 
         if not parsed_pairs:
-            try:
-                raw_conf = item.get("confidence", 0.0)
-                conf = float(raw_conf)
-                if math.isnan(conf) or math.isinf(conf):
-                    conf = 0.0
-                    has_invalid = True
-            except (ValueError, TypeError):
+            raw_conf = item.get("confidence", 0.0)
+            conf = _parse_probability(raw_conf)
+            if conf is None:
                 conf = 0.0
                 has_invalid = True
 
@@ -149,14 +155,12 @@ class ResponseCalibrator:
             conf = 0.0
             reasons.append("low_confidence")
         else:
-            try:
-                conf = float(raw_conf)
-                if math.isnan(conf) or math.isinf(conf):
-                    conf = 0.0
-                    reasons.append("invalid_probability")
-            except (ValueError, TypeError):
+            parsed_conf = _parse_probability(raw_conf)
+            if parsed_conf is None:
                 conf = 0.0
                 reasons.append("invalid_probability")
+            else:
+                conf = parsed_conf
 
         probs = item.get("probabilities", {})
 
@@ -167,16 +171,12 @@ class ResponseCalibrator:
         if isinstance(probs, dict) and len(probs) >= 2:
             parsed_probs: List[float] = []
             for v in probs.values():
-                try:
-                    val = float(v)
-                    if math.isnan(val) or math.isinf(val):
-                        if "invalid_probability" not in reasons:
-                            reasons.append("invalid_probability")
-                    else:
-                        parsed_probs.append(val)
-                except (ValueError, TypeError):
+                val = _parse_probability(v)
+                if val is None:
                     if "invalid_probability" not in reasons:
                         reasons.append("invalid_probability")
+                else:
+                    parsed_probs.append(val)
             if len(parsed_probs) >= 2:
                 sorted_probs = sorted(parsed_probs, reverse=True)
                 top_p = sorted_probs[0]
@@ -207,19 +207,8 @@ class ResponseCalibrator:
                 "reasons": ["missing_noul_value"]
             }
             return
-        try:
-            prob = float(val)
-        except (ValueError, TypeError):
-            item["is_ambiguous"] = True
-            item["status"] = "AMBIGUOUS_STATE"
-            item["calibration"] = {
-                "probability": 0.0,
-                "boundary_distance": 0.0,
-                "reasons": ["invalid_probability"]
-            }
-            return
-
-        if math.isnan(prob) or math.isinf(prob):
+        prob = _parse_probability(val)
+        if prob is None:
             item["is_ambiguous"] = True
             item["status"] = "AMBIGUOUS_STATE"
             item["calibration"] = {

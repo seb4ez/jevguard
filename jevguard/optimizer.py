@@ -105,7 +105,7 @@ class StatePruner:
         if isinstance(text_or_data, str):
             return max(1, len(text_or_data) // 4)
         import json
-        raw = json.dumps(text_or_data, separators=(",", ":"))
+        raw = json.dumps(text_or_data, separators=(",", ":"), default=str)
         return max(1, len(raw) // 4)
 
 

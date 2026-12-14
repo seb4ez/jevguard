@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import sqlite3
 import threading
 import time
@@ -146,6 +147,8 @@ class DeterministicCache:
                     return sorted(items)
                 except TypeError:
                     return sorted(items, key=lambda x: str(x))
+            elif isinstance(data, float) and (math.isnan(data) or math.isinf(data)):
+                return None
             return data
         finally:
             if obj_id is not None:
@@ -187,7 +190,8 @@ class DeterministicCache:
             canonical_struct,
             sort_keys=True,
             separators=(",", ":"),
-            ensure_ascii=True
+            ensure_ascii=True,
+            default=str,
         ).encode("utf-8")
         return hashlib.sha256(canonical_bytes).hexdigest()
 
@@ -228,6 +232,11 @@ class DeterministicCache:
                         conn.execute("DELETE FROM evaluation_cache WHERE fingerprint = ?", (fingerprint,))
                         conn.commit()
                     else:
+                        conn.execute(
+                            "UPDATE evaluation_cache SET hit_count = hit_count + 1 WHERE fingerprint = ?",
+                            (fingerprint,)
+                        )
+                        conn.commit()
                         with self._lock:
                             self.stats["hits"] += 1
                             data = json.loads(row["response_json"])
@@ -266,6 +275,9 @@ class DeterministicCache:
             logger.warning("Cache store error for %s: %s", fingerprint, err)
 
     def _promote_lru(self, fingerprint: str, data: Dict[str, Any], tokens_estimate: int, created_at: Optional[float] = None) -> None:
+        if self.max_memory_items <= 0:
+            return
+
         if fingerprint in self._memory_lru:
             existing = self._memory_lru.pop(fingerprint)
             hit_count = existing.get("hit_count", 0) + 1
@@ -274,7 +286,7 @@ class DeterministicCache:
             hit_count = 0
             entry_time = created_at or time.time()
 
-        if len(self._memory_lru) >= self.max_memory_items:
+        while len(self._memory_lru) >= self.max_memory_items and self._memory_lru:
             oldest_key = next(iter(self._memory_lru))
             del self._memory_lru[oldest_key]
         self._memory_lru[fingerprint] = {

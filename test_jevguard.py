@@ -595,6 +595,36 @@ class TestHardeningRemediation(unittest.TestCase):
                 except Exception:
                     pass
 
+    def test_calibrator_rejects_booleans_and_out_of_range_probabilities(self):
+        cal = ResponseCalibrator()
+        answers = {
+            "c_bool": {"type": "choice", "choice": "A", "probabilities": {"A": True, "B": False}},
+            "c_range": {"type": "choice", "choice": "A", "probabilities": {"A": 1.4, "B": -0.4}},
+            "s_bool": {"type": "score", "score": 0.9, "confidence": True},
+            "s_range": {"type": "score", "score": 0.9, "confidence": 1.25},
+            "n_bool": {"type": "noul", "noul": True},
+            "n_range": {"type": "noul", "noul": -0.2},
+        }
+        calibrated, summary = cal.calibrate(answers)
+        self.assertEqual(summary["ambiguous_count"], 6)
+        for key in answers:
+            self.assertTrue(calibrated[key]["is_ambiguous"], msg=f"{key} should fail closed")
+            self.assertEqual(calibrated[key]["status"], "AMBIGUOUS_STATE")
+            self.assertIn("invalid_probability", calibrated[key]["calibration"]["reasons"])
+
+    def test_cache_zero_memory_limit_and_non_json_fingerprint(self):
+        cache = DeterministicCache(db_path=":memory:", max_memory_items=0)
+        fp = cache.compute_fingerprint(
+            model="jev-latest",
+            state={"tags": {"a", "b"}, "nan_val": float("nan")},
+        )
+        self.assertEqual(len(fp), 64)
+        cache.put(fp, "jev-latest", {"ok": True}, 12)
+        self.assertEqual(len(cache._memory_lru), 0)
+        self.assertEqual(cache.get(fp), {"ok": True})
+        self.assertEqual(StatePruner.estimate_tokens({"tags": {"a", "b"}}) > 0, True)
+        cache.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
