@@ -17,6 +17,14 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from .models import EvaluationResponse, Question, Noul, Score, Choice
+from .providers import (
+    AUTHORIZED_HOSTNAMES,
+    PROVIDERS,
+    ProviderSpec,
+    build_wire_request,
+    detect_provider,
+    resolve_api_key,
+)
 from .optimizer import QuestionOptimizer, StatePruner
 from .calibrator import ResponseCalibrator
 from .cache import DeterministicCache
@@ -62,7 +70,7 @@ def is_authorized_endpoint(endpoint: str) -> bool:
     if not hostname:
         return False
 
-    allowed_hosts = {"api.typesafe.ai", "typesafe.ai"}
+    allowed_hosts = set(AUTHORIZED_HOSTNAMES)
     custom_allowed = os.environ.get("JEVGUARD_ALLOWED_ENDPOINTS", "")
     if custom_allowed:
         for entry in custom_allowed.split(","):
@@ -88,8 +96,9 @@ class JevGuardClient:
     def __init__(
         self,
         api_key: Optional[str] = None,
-        endpoint: str = DEFAULT_ENDPOINT,
-        model: str = DEFAULT_MODEL,
+        endpoint: Optional[str] = None,
+        model: Optional[str] = None,
+        provider: str = "auto",
         cache_db_path: str = "jevguard_cache.db",
         memory_db_path: str = "jevguard_memory.db",
         enable_cache: bool = True,
@@ -99,13 +108,26 @@ class JevGuardClient:
         max_retries: int = 3,
         initial_backoff: float = 0.5
     ):
-        self.api_key = api_key or os.environ.get("TYPESAFE_API_KEY", "").strip()
-        self._endpoint = str(endpoint or "").strip()
+        try:
+            self.provider_spec: ProviderSpec = detect_provider(
+                provider=provider,
+                model=model or "",
+                endpoint=endpoint or "",
+            )
+        except ValueError as err:
+            raise JevGuardConfigError(str(err))
+
+        self._provider_mode = (provider or "auto").strip().lower()
+        resolved_endpoint = (endpoint if endpoint is not None else self.provider_spec.default_endpoint).strip()
+        resolved_model = (model if model is not None else self.provider_spec.default_model).strip()
+
+        self.api_key = resolve_api_key(self.provider_spec, api_key or "")
+        self._endpoint = resolved_endpoint
         if not is_authorized_endpoint(self._endpoint):
             raise JevGuardConfigError(
-                f"Endpoint '{self._endpoint}' is not permitted. Only official TypeSafe AI endpoints or JEVGUARD_ALLOWED_ENDPOINTS are authorized."
+                f"Endpoint '{self._endpoint}' is not permitted. Only official Decision API endpoints or JEVGUARD_ALLOWED_ENDPOINTS are authorized."
             )
-        self.model = model
+        self.model = resolved_model or self.provider_spec.default_model
         self.enable_cache = enable_cache
         self.enable_memory = enable_memory
         self.auto_inject_escapes = auto_inject_escapes
@@ -131,9 +153,11 @@ class JevGuardClient:
         val = str(value or "").strip()
         if not is_authorized_endpoint(val):
             raise JevGuardConfigError(
-                f"Endpoint '{val}' is not permitted. Only official TypeSafe AI endpoints or JEVGUARD_ALLOWED_ENDPOINTS are authorized."
+                f"Endpoint '{val}' is not permitted. Only official Decision API endpoints or JEVGUARD_ALLOWED_ENDPOINTS are authorized."
             )
         self._endpoint = val
+        if getattr(self, "_provider_mode", "auto") == "auto":
+            self.provider_spec = detect_provider("auto", self.model, val)
 
     def evaluate(
         self,
@@ -198,8 +222,9 @@ class JevGuardClient:
                 return EvaluationResponse(resp_dict)
 
         if not self.api_key:
+            env_hint = " / ".join(self.provider_spec.env_vars)
             raise JevGuardConfigError(
-                "TYPESAFE_API_KEY is not configured. Set environment variable or pass api_key to JevGuardClient."
+                f"{env_hint} is not configured for provider '{self.provider_spec.name}'. Set environment variable or pass api_key to JevGuardClient."
             )
 
         upstream_res = self._dispatch_wire(wire_payload, timeout=timeout)
@@ -240,6 +265,7 @@ class JevGuardClient:
             "session_id": session_id,
             "turn_number": turn_number,
             "telemetry": {
+                "provider": self.provider_spec.name,
                 "latency_total_ms": total_latency,
                 "latency_inference_ms": upstream_res.get("latency_ms", 0.0),
                 "latency_calibration_ms": calib_ms,
@@ -336,14 +362,15 @@ class JevGuardClient:
         canonical_endpoint = self.endpoint
         if not is_authorized_endpoint(canonical_endpoint):
             raise JevGuardConfigError(
-                f"Endpoint '{canonical_endpoint}' is not permitted. Only official TypeSafe AI endpoints or JEVGUARD_ALLOWED_ENDPOINTS are authorized."
+                f"Endpoint '{canonical_endpoint}' is not permitted. Only official Decision API endpoints or JEVGUARD_ALLOWED_ENDPOINTS are authorized."
             )
-        raw_payload = json.dumps(wire_payload, separators=(",", ":")).encode("utf-8")
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json; charset=utf-8",
-            "User-Agent": "JevGuard-Runtime/1.0"
-        }
+        wire_body, headers = build_wire_request(
+            self.provider_spec,
+            wire_payload,
+            self.api_key,
+            user_agent="JevGuard-Runtime/2.0",
+        )
+        raw_payload = json.dumps(wire_body, separators=(",", ":")).encode("utf-8")
 
         attempts = 0
         max_attempts = max(1, self.max_retries + 1)

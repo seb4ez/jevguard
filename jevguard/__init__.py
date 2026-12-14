@@ -20,6 +20,7 @@ from .optimizer import StatePruner, QuestionOptimizer, ESCAPE_OPTION_KEY
 from .calibrator import ResponseCalibrator, CertaintyCalibrator
 from .cache import DeterministicCache, SemanticCache
 from .memory import EpisodicMemory
+from .providers import PROVIDERS, ProviderSpec, detect_provider
 from .exceptions import (
     JevGuardError,
     JevGuardConfigError,
@@ -31,10 +32,13 @@ from .exceptions import (
     JevGuardServerError
 )
 
-__version__ = "1.0.1"
+__version__ = "2.0.0"
 
 __all__ = [
     "JevGuardClient",
+    "PROVIDERS",
+    "ProviderSpec",
+    "detect_provider",
     "Question",
     "Noul",
     "Score",

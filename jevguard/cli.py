@@ -14,14 +14,15 @@ from .exceptions import JevGuardError
 
 def main():
     parser = argparse.ArgumentParser(
-        description="JevGuard: Deterministic Decision Runtime for TypeSafe AI / Jev"
+        description="JevGuard: Deterministic Decision Runtime for TypeSafe Jev, Gemini Decisions, and SubQ Snap"
     )
     parser.add_argument("--state", type=str, help="Path to state JSON file or raw JSON string")
     parser.add_argument("--rules", "--questions", type=str, dest="questions", help="Path to rules JSON file or raw JSON string")
     parser.add_argument("--session", type=str, default=None, help="Optional episodic session ID")
     parser.add_argument("--no-cache", action="store_true", help="Bypass deterministic cache")
-    parser.add_argument("--model", type=str, default="jev-latest", help="Target Jev model")
-    parser.add_argument("--api-key", type=str, default=None, help="Explicit TypeSafe API Key")
+    parser.add_argument("--provider", type=str, default="auto", choices=["auto", "typesafe", "gemini", "subq"], help="Decision API provider (auto, typesafe, gemini, subq)")
+    parser.add_argument("--model", type=str, default=None, help="Target model (e.g. jev-latest, gemini-decision-1, subq-snap-1.3)")
+    parser.add_argument("--api-key", type=str, default=None, help="Explicit provider API Key")
 
     args = parser.parse_args()
 
@@ -64,6 +65,7 @@ def main():
         client = JevGuardClient(
             api_key=args.api_key,
             model=args.model,
+            provider=args.provider,
             enable_cache=not args.no_cache
         )
         res = client.evaluate(

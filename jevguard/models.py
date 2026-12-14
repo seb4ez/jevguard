@@ -40,14 +40,16 @@ class Noul(Question):
 
 class Score(Question):
     """
-    Ordinal metric primitive. Evaluates state against an ordered criteria array.
-    Position in the array determines the numeric score starting at 0.
+    Ordinal metric primitive. Evaluates state against an ordered criteria list or rubric map.
     """
 
-    def __init__(self, instructions: str, criteria: List[str]):
+    def __init__(self, instructions: str, criteria: Union[List[str], Dict[str, str]]):
         super().__init__("score", instructions)
-        if not isinstance(criteria, list) or len(criteria) == 0:
-            raise ValueError("Score primitive requires 'criteria' as a non-empty list of strings.")
+        if isinstance(criteria, dict):
+            if len(criteria) == 0:
+                raise ValueError("Score primitive requires non-empty 'criteria'.")
+        elif not isinstance(criteria, list) or len(criteria) == 0:
+            raise ValueError("Score primitive requires 'criteria' as a non-empty list or dict.")
         self.criteria = criteria
 
     def to_wire(self) -> Dict[str, Any]:

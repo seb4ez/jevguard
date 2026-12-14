@@ -625,6 +625,83 @@ class TestHardeningRemediation(unittest.TestCase):
         self.assertEqual(StatePruner.estimate_tokens({"tags": {"a", "b"}}) > 0, True)
         cache.close()
 
+    def test_multi_provider_gemini_and_subq_wire_adaptation(self):
+        from unittest import mock
+        import io
+        import json
+
+        captured = []
+
+        class _FakeResp:
+            def __init__(self, body_dict):
+                self._raw = json.dumps(body_dict).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def getcode(self):
+                return 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _fake_open(self_opener, req, timeout=30.0):
+            captured.append({
+                "url": req.full_url,
+                "headers": {k.lower(): v for k, v in req.header_items()},
+                "body": json.loads(req.data.decode("utf-8")),
+            })
+            return _FakeResp({
+                "answers": {
+                    "urgent": {"type": "noul", "noul": 0.91, "confidence": 0.91},
+                    "rubric": {"type": "score", "score": 1.0, "confidence": 0.88},
+                }
+            })
+
+        with mock.patch("urllib.request.OpenerDirector.open", _fake_open):
+            # 1. Gemini Decisions API (dict Score criteria, x-goog-api-key, "input" field)
+            g_client = JevGuardClient(
+                api_key="gem-key-123",
+                provider="gemini",
+                enable_cache=False,
+                enable_memory=False,
+            )
+            g_res = g_client.evaluate(
+                state="Customer was double charged.",
+                questions={
+                    "urgent": Noul("Is this urgent?"),
+                    "rubric": Score("Urgency level", {"low": "Minor", "high": "Financial loss"}),
+                },
+            )
+            self.assertTrue(g_res.success)
+            self.assertEqual(g_res.telemetry["provider"], "gemini")
+            self.assertEqual(captured[0]["url"], "https://generativelanguage.googleapis.com/v1beta/decisions")
+            self.assertEqual(captured[0]["headers"].get("x-goog-api-key"), "gem-key-123")
+            self.assertIn("input", captured[0]["body"])
+            self.assertNotIn("state", captured[0]["body"])
+            self.assertEqual(captured[0]["body"]["model"], "gemini-decision-1")
+
+            # 2. SubQ Snap (auto-detected by model prefix, Bearer auth, "state" field)
+            s_client = JevGuardClient(
+                api_key="subq-key-456",
+                model="subq-snap-1.3",
+                enable_cache=False,
+                enable_memory=False,
+            )
+            s_res = s_client.evaluate(
+                state="Patient has fever.",
+                questions={"urgent": Noul("Escalate?")},
+            )
+            self.assertTrue(s_res.success)
+            self.assertEqual(s_res.telemetry["provider"], "subq")
+            self.assertEqual(captured[1]["url"], "https://api.subq.ai/v1/systemone")
+            self.assertEqual(captured[1]["headers"].get("authorization"), "Bearer subq-key-456")
+            self.assertIn("state", captured[1]["body"])
+            self.assertEqual(captured[1]["body"]["model"], "subq-snap-1.3")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
